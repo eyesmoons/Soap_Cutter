@@ -1,0 +1,191 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCircleCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 12 && code.matches('^[A-Z0-9]{4,12}$');
+    }
+
+    function isValidOptionalCircleCode(code) {
+      return code is string && code.size() <= 12 && code.matches('^[A-Z0-9]{0,12}$');
+    }
+
+    function isValidSoapId(s) {
+      return s is string && s in [
+        'sea-salt-mint',
+        'white-peach',
+        'oat-honey',
+        'lavender-cream',
+        'matcha-latte',
+        'osmanthus-amber'
+      ];
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // --- Validation Blueprints (Verbatim synchronized with firebase-blueprint.json) ---
+    function isValidLeaderboardEntry(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'avatarInitial', 'avatarUrl', 'wechatLinked',
+          'totalBars', 'totalSlices', 'todayBars', 'todayKey', 'favoriteSoapId',
+          'circleCode', 'visibility', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'avatarInitial', 'avatarUrl', 'wechatLinked',
+          'totalBars', 'totalSlices', 'todayBars', 'todayKey', 'favoriteSoapId',
+          'circleCode', 'visibility', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == uid && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 32
+        && data.avatarInitial is string && data.avatarInitial.size() >= 1 && data.avatarInitial.size() <= 4
+        && data.avatarUrl is string && data.avatarUrl.size() <= 500 && data.avatarUrl.matches('^(|https://.*)$')
+        && data.wechatLinked is bool
+        && data.totalBars is int && data.totalBars >= 0 && data.totalBars <= 100000
+        && data.totalSlices is int && data.totalSlices >= 0 && data.totalSlices <= 10000000
+        && data.todayBars is int && data.todayBars >= 0 && data.todayBars <= 1000
+        && data.todayKey is string && data.todayKey.size() == 10 && data.todayKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && isValidSoapId(data.favoriteSoapId)
+        && isValidOptionalCircleCode(data.circleCode)
+        && data.visibility is string && data.visibility == 'public'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendCircle(data, circleCode) {
+      return data.keys().hasAll(['code', 'name', 'ownerId', 'ownerName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'name', 'ownerId', 'ownerName', 'createdAt', 'updatedAt'])
+        && data.code is string && data.code == circleCode && isValidCircleCode(data.code)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 24
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 32
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReliefRecord(data, uid) {
+      return data.keys().hasAll(['ownerId', 'soapId', 'mode', 'slicesCount', 'durationSeconds', 'quote', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'soapId', 'mode', 'slicesCount', 'durationSeconds', 'quote', 'createdAt'])
+        && data.ownerId is string && data.ownerId == uid && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && isValidSoapId(data.soapId)
+        && data.mode is string && data.mode in ['ribbon', 'cube']
+        && data.slicesCount is int && data.slicesCount >= 1 && data.slicesCount <= 500
+        && data.durationSeconds is int && data.durationSeconds >= 1 && data.durationSeconds <= 7200
+        && data.quote is string && data.quote.size() >= 1 && data.quote.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection 1: Public Leaderboard (Zero PII) ---
+    match /leaderboard/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && existing().visibility == 'public';
+      allow list: if isSignedIn() && existing().visibility == 'public';
+
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidLeaderboardEntry(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidLeaderboardEntry(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Sync carving stats & profile
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'avatarInitial', 'avatarUrl', 'wechatLinked',
+            'totalBars', 'totalSlices', 'todayBars', 'todayKey',
+            'favoriteSoapId', 'circleCode', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(uid) && isOwner(uid);
+    }
+
+    // --- Collection 2: Named WeChat Friend Circles (Exact invite code lookup only; no list scraping) ---
+    match /circles/{circleCode} {
+      allow get: if isSignedIn() && isValidCircleCode(circleCode);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidCircleCode(circleCode)
+        && isValidFriendCircle(incoming(), circleCode)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidCircleCode(circleCode)
+        && existing().ownerId == request.auth.uid
+        && isValidFriendCircle(incoming(), circleCode)
+        && incoming().code == existing().code
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ownerName', 'updatedAt']);
+
+      allow delete: if isVerifiedUser()
+        && isValidCircleCode(circleCode)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // --- Collection 3: Private Per-User Relief Records ---
+    match /users/{uid}/reliefRecords/{recordId} {
+      allow get: if isOwner(uid) && isValidId(uid) && isValidId(recordId) && existing().ownerId == request.auth.uid;
+      allow list: if isOwner(uid) && isValidId(uid) && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidId(recordId)
+        && isOwner(uid)
+        && isValidReliefRecord(incoming(), uid)
+        && incoming().createdAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidId(recordId)
+        && isOwner(uid)
+        && existing().ownerId == request.auth.uid
+        && isValidReliefRecord(incoming(), uid)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['quote']);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidId(recordId)
+        && isOwner(uid)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "像素微缩盆栽专注钟",
+  "description": "把番茄钟变成会随时间生长的像素微缩盆栽：专注时发芽开花、招来萤火虫与路过的小猫，收获后摆进专属阳台图鉴。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
